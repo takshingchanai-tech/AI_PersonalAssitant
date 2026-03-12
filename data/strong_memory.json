@@ -1,0 +1,11 @@
+[
+  {
+    "id": "a91629db-f77b-4646-bb36-2dbf25690f2f",
+    "entity_type": "self",
+    "entity_name": "user",
+    "info": "The user, named Sam, has interests in football, apples, ice cream, cars, toys, and finding dance events in Vietnam.",
+    "raw_context": "consolidated from 3 entries",
+    "timestamp": "2026-03-11T01:49:54.491105",
+    "source": "consolidated"
+  }
+]
