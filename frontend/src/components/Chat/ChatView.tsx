@@ -1,9 +1,92 @@
 import { useRef, useEffect, useState } from 'react'
 import { useChat } from '../../hooks/useChat'
+import { ActionBlock, TerminalBlock as TerminalBlockType, WebFetchBlock as WebFetchBlockType } from '../../types'
+
+function TerminalBlock({ block }: { block: TerminalBlockType }) {
+  return (
+    <div style={{
+      maxWidth: '85%',
+      borderRadius: 8,
+      overflow: 'hidden',
+      fontFamily: 'monospace',
+      fontSize: 12,
+      lineHeight: 1.5,
+      border: '1px solid #333',
+    }}>
+      <div style={{
+        background: '#1a1a1a',
+        padding: '4px 10px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        borderBottom: '1px solid #333',
+      }}>
+        <span style={{ color: '#4ade80', userSelect: 'none' }}>$</span>
+        <span style={{ color: '#e2e8f0', flex: 1, wordBreak: 'break-all' }}>{block.cmd}</span>
+        {block.exit_code !== 0 && (
+          <span style={{ background: '#7f1d1d', color: '#fca5a5', padding: '1px 6px', borderRadius: 4, fontSize: 11 }}>
+            exit {block.exit_code}
+          </span>
+        )}
+      </div>
+      <pre style={{
+        margin: 0,
+        padding: '8px 10px',
+        background: '#0f0f0f',
+        color: '#d1d5db',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        maxHeight: 320,
+        overflowY: 'auto',
+      }}>
+        {block.output}
+      </pre>
+    </div>
+  )
+}
+
+function WebFetchBlock({ block }: { block: WebFetchBlockType }) {
+  return (
+    <div style={{
+      maxWidth: '85%',
+      borderRadius: 8,
+      overflow: 'hidden',
+      fontFamily: 'monospace',
+      fontSize: 12,
+      border: '1px solid #2d4a6e',
+    }}>
+      <div style={{
+        background: '#0f2440',
+        padding: '5px 10px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+      }}>
+        <span style={{ fontSize: 13 }}>🌐</span>
+        <span style={{ color: '#93c5fd', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {block.error ? `Failed: ${block.url}` : (block.title || block.url)}
+        </span>
+        {block.error
+          ? <span style={{ background: '#7f1d1d', color: '#fca5a5', padding: '1px 6px', borderRadius: 4, fontSize: 11 }}>error</span>
+          : <span style={{ background: '#14532d', color: '#86efac', padding: '1px 6px', borderRadius: 4, fontSize: 11 }}>fetched</span>
+        }
+      </div>
+      <div style={{ background: '#0a1929', padding: '4px 10px', color: '#64748b', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {block.url}
+      </div>
+    </div>
+  )
+}
+
+function ActionBlockRenderer({ block }: { block: ActionBlock }) {
+  if (block.kind === 'terminal') return <TerminalBlock block={block.data} />
+  if (block.kind === 'web_fetch') return <WebFetchBlock block={block.data} />
+  return null
+}
 
 export default function ChatView() {
   const {
-    messages, isStreaming, streamingContent,
+    messages, isStreaming, streamingContent, streamingActionBlocks,
     sendMessage, stopStream, endSession,
     voiceEnabled, setVoiceEnabled, isListening, startListening, stopListening,
   } = useChat()
@@ -14,7 +97,7 @@ export default function ChatView() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, streamingContent])
+  }, [messages, streamingContent, streamingActionBlocks])
 
   useEffect(() => {
     if (!isStreaming) inputRef.current?.focus()
@@ -65,43 +148,58 @@ export default function ChatView() {
             <div>Start a conversation. I remember you across sessions.</div>
           </div>
         )}
+
         {messages.map((msg) => (
           <div key={msg.id} style={{
             display: 'flex',
-            justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
+            flexDirection: 'column',
+            alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
+            gap: 6,
           }}>
-            <div style={{
-              maxWidth: '75%',
-              padding: '10px 14px',
-              borderRadius: msg.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
-              background: msg.role === 'user' ? 'var(--accent)' : 'var(--bg-elevated)',
-              color: 'var(--text-primary)',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              lineHeight: 1.6,
-            }}>
-              {msg.content}
-            </div>
+            {msg.action_blocks?.map((block, i) => (
+              <ActionBlockRenderer key={i} block={block} />
+            ))}
+            {msg.content && (
+              <div style={{
+                maxWidth: '75%',
+                padding: '10px 14px',
+                borderRadius: msg.role === 'user' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
+                background: msg.role === 'user' ? 'var(--accent)' : 'var(--bg-elevated)',
+                color: 'var(--text-primary)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                lineHeight: 1.6,
+              }}>
+                {msg.content}
+              </div>
+            )}
           </div>
         ))}
-        {isStreaming && streamingContent && (
-          <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
-            <div style={{
-              maxWidth: '75%',
-              padding: '10px 14px',
-              borderRadius: '16px 16px 16px 4px',
-              background: 'var(--bg-elevated)',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              lineHeight: 1.6,
-            }}>
-              {streamingContent}
-              <span style={{ opacity: 0.5, animation: 'pulse 1s infinite' }}>▌</span>
-            </div>
+
+        {isStreaming && (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+            {streamingActionBlocks.map((block, i) => (
+              <ActionBlockRenderer key={i} block={block} />
+            ))}
+            {streamingContent ? (
+              <div style={{
+                maxWidth: '75%',
+                padding: '10px 14px',
+                borderRadius: '16px 16px 16px 4px',
+                background: 'var(--bg-elevated)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                lineHeight: 1.6,
+              }}>
+                {streamingContent}
+                <span style={{ opacity: 0.5, animation: 'pulse 1s infinite' }}>▌</span>
+              </div>
+            ) : (
+              <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                {streamingActionBlocks.length > 0 ? 'Processing…' : 'Thinking…'}
+              </div>
+            )}
           </div>
-        )}
-        {isStreaming && !streamingContent && (
-          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Thinking…</div>
         )}
         <div ref={bottomRef} />
       </div>
@@ -125,7 +223,6 @@ export default function ChatView() {
           style={{ flex: 1, minHeight: 42, maxHeight: 160, resize: 'none' }}
           disabled={isStreaming}
         />
-        {/* Mic button */}
         <button
           className={`btn ${isListening ? 'btn-danger' : 'btn-ghost'}`}
           onClick={isListening ? stopListening : startListening}
@@ -141,7 +238,6 @@ export default function ChatView() {
           <button className="btn btn-primary" onClick={submit} disabled={!input.trim()}>Send</button>
         )}
       </div>
-
     </div>
   )
 }

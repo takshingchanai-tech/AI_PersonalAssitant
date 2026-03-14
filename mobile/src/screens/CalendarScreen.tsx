@@ -1,12 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import {
   View, Text, TextInput, FlatList, TouchableOpacity,
-  StyleSheet, Alert, Modal, Switch, Platform, ActivityIndicator,
+  StyleSheet, Alert, Modal, Switch, ActivityIndicator,
   ScrollView,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
-import DateTimePicker from '@react-native-community/datetimepicker'
 import { useCalendar } from '../hooks/useCalendar'
 import { CalendarEvent } from '../types'
 import { colors, radii, spacing } from '../theme'
@@ -34,14 +33,15 @@ interface FormState {
 
 const emptyForm: FormState = { title: '', description: '', start_date: '', end_date: '', all_day: true }
 
-interface DatePickerField { field: 'start_date' | 'end_date'; value: Date }
+interface DatePickerField { field: 'start_date' | 'end_date'; value: Date }  // reserved for dev-build upgrade
 
 export default function CalendarScreen() {
   const { events, loading, load, create, update, remove } = useCalendar()
   const [showModal, setShowModal] = useState(false)
   const [editTarget, setEditTarget] = useState<CalendarEvent | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
-  const [datePicker, setDatePicker] = useState<DatePickerField | null>(null)
+  // datePicker state kept for potential future dev-build upgrade
+  const [_datePicker, _setDatePicker] = useState<DatePickerField | null>(null)
 
   useEffect(() => { load() }, [])
 
@@ -192,28 +192,26 @@ export default function CalendarScreen() {
               />
 
               {/* Start date */}
-              <Text style={styles.fieldLabel}>Start date *</Text>
-              <TouchableOpacity
-                style={styles.dateField}
-                onPress={() => setDatePicker({ field: 'start_date', value: form.start_date ? new Date(form.start_date + 'T00:00:00') : new Date() })}
-              >
-                <Text style={[styles.dateFieldText, !form.start_date && { color: colors.textMuted }]}>
-                  {form.start_date || 'Select date'}
-                </Text>
-                <Ionicons name="calendar-outline" size={16} color={colors.textMuted} />
-              </TouchableOpacity>
+              <Text style={styles.fieldLabel}>Start date * (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={form.start_date}
+                onChangeText={(v) => setForm({ ...form, start_date: v })}
+                placeholder="2025-12-31"
+                placeholderTextColor={colors.textMuted}
+                keyboardType="numbers-and-punctuation"
+              />
 
               {/* End date */}
-              <Text style={styles.fieldLabel}>End date</Text>
-              <TouchableOpacity
-                style={styles.dateField}
-                onPress={() => setDatePicker({ field: 'end_date', value: form.end_date ? new Date(form.end_date + 'T00:00:00') : new Date() })}
-              >
-                <Text style={[styles.dateFieldText, !form.end_date && { color: colors.textMuted }]}>
-                  {form.end_date || 'Select date (optional)'}
-                </Text>
-                <Ionicons name="calendar-outline" size={16} color={colors.textMuted} />
-              </TouchableOpacity>
+              <Text style={styles.fieldLabel}>End date (YYYY-MM-DD, optional)</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={form.end_date}
+                onChangeText={(v) => setForm({ ...form, end_date: v })}
+                placeholder="2025-12-31"
+                placeholderTextColor={colors.textMuted}
+                keyboardType="numbers-and-punctuation"
+              />
 
               {/* All day toggle */}
               <View style={styles.toggleRow}>
@@ -243,22 +241,6 @@ export default function CalendarScreen() {
         </TouchableOpacity>
       </Modal>
 
-      {/* DateTimePicker (shown inline on iOS, dialog on Android) */}
-      {datePicker && (
-        <DateTimePicker
-          value={datePicker.value}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, date) => {
-            if (event.type === 'dismissed' || !date) {
-              setDatePicker(null)
-              return
-            }
-            setForm((f) => ({ ...f, [datePicker.field]: toDateString(date) }))
-            setDatePicker(null)
-          }}
-        />
-      )}
     </SafeAreaView>
   )
 }

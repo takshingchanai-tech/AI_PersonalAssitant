@@ -1,5 +1,5 @@
 # user instruction:
-"After building or adding new features to the project or app, always run the tests and check the logs until every new functions and features work properly."
+"After building or adding new features to the project or app, always run the tests and check the logs until every new functions and features work properly. And update both Readme.md and Claude.md ."
 
 # CLAUDE.md — Combined AI Agent
 
@@ -13,10 +13,18 @@ echo "DASHSCOPE_API_KEY=sk-..." > .env
 pip3 install -r backend/requirements.txt
 
 # Start backend (MUST run from backend/ dir — absolute imports)
+# --host 0.0.0.0 required so physical devices on LAN can reach it
 cd backend
-python3 -m uvicorn main:app --reload --port 8000
+python3 -m uvicorn main:app --reload --host 0.0.0.0 --port 8000
 
-# Start frontend (separate terminal)
+# Start mobile app (separate terminal) — PRIMARY client
+cd mobile
+npm install   # first time only
+npx expo start
+# Scan QR with Expo Go on phone
+# Physical device: edit mobile/src/config.ts → BACKEND_URL = 'http://<LAN-IP>:8000'
+
+# Start web frontend (optional legacy)
 cd frontend
 npm install   # first time only
 npm run dev   # http://localhost:5173
@@ -27,7 +35,9 @@ npm run dev   # http://localhost:5173
 | Layer | Location | Description |
 |---|---|---|
 | FastAPI | `backend/main.py` | All 17 REST + SSE routes |
-| Streaming agent | `backend/agent.py` | qwen-max SSE chat + qwen-turbo auto-extraction (events, notes, URLs) |
+| Streaming agent | `backend/agent.py` | qwen-max SSE chat + tool-call loop (terminal, web search/fetch, up to 10 rounds) + qwen-turbo auto-extraction |
+| Terminal service | `backend/services/terminal.py` | Run shell commands on host Mac; stdout+stderr merged, 30s timeout, 8000-char cap |
+| Web service | `backend/services/web_fetch.py` | `web_search` (Google → DuckDuckGo fallback) + `fetch_url` (clean page text, 6000-char cap) |
 | Memory manager | `backend/memory/manager.py` | Thin adapter: delegates to MemorySubAgent, injects context |
 | Memory sub-agent | `backend/memory/memory_subagent.py` | ReAct loop (qwen-turbo) — decides what to save/retrieve autonomously |
 | Short-term memory | `backend/memory/short_term.py` | Session window: first 3 + last 10 messages |
@@ -37,7 +47,20 @@ npm run dev   # http://localhost:5173
 | Context builder | `backend/utils/context_builder.py` | Calendar + notes SQL → prompt sections |
 | SQLite services | `backend/services/` | notes.py, tasks.py, calendar.py, websites.py |
 | Database | `backend/database/db.py` | SQLite schema (FTS5 on notes, WAL mode) |
-| Frontend | `frontend/src/` | React 18 + Vite + Zustand; 5 views + voice input/output |
+| Mobile (primary) | `mobile/src/` | React Native (Expo SDK 54) + Zustand + React Navigation; 5 tabs; SSE via `react-native-sse`; TTS via `expo-speech`; terminal + web_fetch action blocks in chat |
+| Web frontend (legacy) | `frontend/src/` | React 18 + Vite + Zustand; 5 views + voice input/output; terminal + web_fetch blocks in chat |
+
+## Agent tool-call loop
+
+`agent.py` iterates up to **10 rounds** per turn. Round 0 keyword-matches the user message to bias `tool_choice`; rounds 1+ use `auto`.
+
+| Tool | Triggers when |
+|------|---------------|
+| `run_terminal_command` | User asks to run something, manage files, use git, check system state, etc. |
+| `web_search` | User asks to search, look up, get news/recommendations/prices, etc. |
+| `fetch_webpage` | Agent has a specific URL to read (Wikipedia, docs, news article, etc.) |
+
+SSE events: `chunk` · `terminal_block` `{cmd, output, exit_code}` · `web_fetch` `{url, title, error}` · `done` · `error`
 
 ## Memory sub-agent
 
@@ -76,3 +99,16 @@ data/
 - `text-embedding-v3` — RAG embeddings
 - ChromaDB cosine similarity threshold: 0.60
 - `.env` file lives at project root (same level as `backend/` and `frontend/`)
+- `requests` + `beautifulsoup4` — web search/fetch (added to `requirements.txt`)
+
+## Mobile app (mobile/)
+
+- **Expo SDK 54** managed workflow — runs via Expo Go (no Xcode/Android Studio needed for basic testing)
+- **React Native 0.81.5 / React 19** — required to match Expo Go SDK 54
+- **react-native-sse** — SSE streaming client (XHR-based, works in Expo Go unlike fetch streaming)
+- **expo-speech** — TTS voice output toggle in chat header
+- **expo-speech-recognition** — STT voice input (requires `npx expo run:ios` dev build, shows Alert stub in Expo Go)
+- **CalendarScreen date input** — plain `TextInput` (YYYY-MM-DD); `@react-native-community/datetimepicker` is installed but NOT in `app.json` plugins (requires dev build, crashes Expo Go)
+- **Physical device**: set `BACKEND_URL` in `mobile/src/config.ts` to Mac's LAN IP (`ipconfig getifaddr en0`)
+- **Backend must bind to `0.0.0.0`**: use `--host 0.0.0.0` flag (already in `start.sh`) so physical devices can connect
+- **Quickest start**: `./start.sh` from project root (kills old processes, starts backend + Expo)

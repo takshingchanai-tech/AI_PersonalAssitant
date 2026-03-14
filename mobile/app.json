@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Combined Agent",
+    "name": "AI Agent",
     "slug": "combined-agent-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,21 +12,28 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.combinedagent.mobile"
+      "bundleIdentifier": "com.combinedagent.mobile",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Voice input for chat messages",
+        "NSSpeechRecognitionUsageDescription": "Transcribe spoken messages"
+      }
     },
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#0f1117"
       },
-      "package": "com.combinedagent.mobile"
+      "package": "com.combinedagent.mobile",
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "sdkVersion": "52.0.0",
+    "sdkVersion": "54.0.0",
     "plugins": [
-      "@react-native-community/datetimepicker",
-      "expo-font"
+      "expo-font",
+      "expo-asset"
     ]
   }
 }

@@ -1,22 +1,130 @@
 """
-Agent: SSE streaming GPT-4o calls with combined memory + productivity context.
+Agent: SSE streaming chat with terminal tool-calling loop.
 Auto-extracts events/notes/websites after each turn.
 """
 
 import asyncio
+import functools
 import json
 import logging
 import re
 from datetime import datetime, timezone
 from typing import AsyncGenerator
+
 from openai import AsyncOpenAI
+
 from memory.manager import MemoryManager
-from utils.context_builder import build_calendar_context, build_notes_context, build_tasks_context, build_websites_context
+from services.terminal import run_command
+from services.web_fetch import fetch_url, web_search
+from utils.context_builder import (
+    build_calendar_context,
+    build_notes_context,
+    build_tasks_context,
+    build_websites_context,
+)
 
 logger = logging.getLogger(__name__)
 
 MODEL = "qwen-max"
 EXTRACTION_MODEL = "qwen-turbo"
+MAX_TOOL_ROUNDS = 10  # hard cap on tool-call iterations per turn
+
+_SEARCH_KEYWORDS = [
+    "search", "look up", "lookup", "find", "what is", "what are", "who is",
+    "where is", "how to", "best", "top", "rank", "recommend", "news",
+    "weather", "price", "travel", "places", "things to", "tell me about",
+    "latest", "current", "today", "buy", "restaurant", "hotel", "review",
+]
+_TERMINAL_KEYWORDS = [
+    "open", "run", "create", "delete", "move", "copy", "install", "git",
+    "terminal", "command", "file", "folder", "screenshot", "volume",
+    "quit", "kill", "start", "launch", "check my", "show me my",
+]
+
+
+def _pick_tool_choice(msg: str) -> dict | str:
+    """Force a specific tool when the message clearly calls for it."""
+    lower = msg.lower()
+    if any(k in lower for k in _SEARCH_KEYWORDS):
+        return {"type": "function", "function": {"name": "web_search"}}
+    if any(k in lower for k in _TERMINAL_KEYWORDS):
+        return {"type": "function", "function": {"name": "run_terminal_command"}}
+    return "auto"
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "run_terminal_command",
+            "description": (
+                "Execute any shell command on the user's Mac computer. "
+                "Use this whenever the user asks you to run something, check the system, "
+                "manage files, use git, install packages, run scripts, search directories, "
+                "read file contents, check processes, network info, or anything that "
+                "requires the terminal. Decide autonomously when a terminal command would "
+                "help answer the user's request better."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The shell command to execute (runs in zsh on macOS)",
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Working directory for the command (optional, defaults to home dir)",
+                    },
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "Search Google and get a list of result links. "
+                "ALWAYS use this when the user asks you to search for anything: "
+                "travel, news, recommendations, prices, weather, people, places, how-to, etc. "
+                "Do NOT rely on training knowledge — search first, then call fetch_webpage "
+                "on the best result URL to read the full content."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "The search query (e.g. 'things to see in Kyoto Japan')",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_webpage",
+            "description": (
+                "Fetch and read the full content of a specific URL. "
+                "Use this when you have a specific page to read (e.g. a Wikipedia article, "
+                "a news article, documentation page, or any direct URL)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "The full URL to fetch (must start with http:// or https://)",
+                    },
+                },
+                "required": ["url"],
+            },
+        },
+    },
+]
 
 
 class StreamingAgent:
@@ -28,11 +136,10 @@ class StreamingAgent:
         """
         Yield SSE-formatted lines:
           data: {"type": "chunk", "text": "..."}
+          data: {"type": "terminal_block", "cmd": "...", "output": "...", "exit_code": 0}
           data: {"type": "done"}
-          data: {"type": "auto_saved", "events": [...], "notes": [...], "websites": [...]}
           data: {"type": "error", "message": "..."}
         """
-        # Build system prompt with all context
         calendar_ctx = build_calendar_context(days=14)
         notes_ctx = build_notes_context()
         tasks_ctx = build_tasks_context()
@@ -45,37 +152,153 @@ class StreamingAgent:
             websites_context=websites_ctx,
         )
 
-        context_window = self.memory.get_context_window()
-        messages = [{"role": "system", "content": system_prompt}] + context_window
-
-        full_response = ""
+        messages = [{"role": "system", "content": system_prompt}] + self.memory.get_context_window()
+        full_response = ""  # accumulates all text across tool rounds (for memory)
 
         try:
-            stream = await self.client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-                stream=True,
-                temperature=0.7,
-                max_tokens=2048,
-            )
+            for round_num in range(MAX_TOOL_ROUNDS):
+                tool_calls_acc = {}  # index -> accumulated tool call dict
+                current_text = ""   # text emitted in this round
+                finish_reason = None
 
-            async for chunk in stream:
-                text = chunk.choices[0].delta.content or ""
-                if text:
-                    full_response += text
-                    yield f"data: {json.dumps({'type': 'chunk', 'text': text})}\n\n"
+                # First round: force the right tool based on message keywords.
+                # Subsequent rounds (after tool results): let model decide freely.
+                tool_choice = _pick_tool_choice(user_message) if round_num == 0 else "auto"
+
+                stream = await self.client.chat.completions.create(
+                    model=MODEL,
+                    messages=messages,
+                    tools=TOOLS,
+                    tool_choice=tool_choice,
+                    stream=True,
+                    temperature=0.7,
+                    max_tokens=2048,
+                )
+
+                async for chunk in stream:
+                    choice = chunk.choices[0]
+                    delta = choice.delta
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
+
+                    # Stream text to client
+                    if delta.content:
+                        current_text += delta.content
+                        full_response += delta.content
+                        yield f"data: {json.dumps({'type': 'chunk', 'text': delta.content})}\n\n"
+
+                    # Accumulate tool call deltas
+                    if delta.tool_calls:
+                        for tc in delta.tool_calls:
+                            idx = tc.index
+                            if idx not in tool_calls_acc:
+                                tool_calls_acc[idx] = {
+                                    "id": "",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                }
+                            if tc.id:
+                                tool_calls_acc[idx]["id"] = tc.id
+                            if tc.function and tc.function.name:
+                                tool_calls_acc[idx]["function"]["name"] = tc.function.name
+                            if tc.function and tc.function.arguments is not None:
+                                tool_calls_acc[idx]["function"]["arguments"] += tc.function.arguments
+
+                if tool_calls_acc:
+                    tool_calls_list = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+
+                    # Append assistant message with tool_calls
+                    messages.append({
+                        "role": "assistant",
+                        "content": current_text or None,
+                        "tool_calls": tool_calls_list,
+                    })
+
+                    # Execute each tool call
+                    for tc in tool_calls_list:
+                        tool_name = tc["function"]["name"]
+                        try:
+                            args = json.loads(tc["function"]["arguments"])
+                        except (json.JSONDecodeError, ValueError):
+                            args = {}
+
+                        if tool_name == "run_terminal_command":
+                            cmd = args.get("command", "")
+                            cwd = args.get("cwd", None)
+
+                            logger.info(f"[terminal] Running: {cmd!r} (cwd={cwd})")
+                            loop = asyncio.get_running_loop()
+                            result = await loop.run_in_executor(
+                                None, functools.partial(run_command, cmd, cwd)
+                            )
+
+                            # Send terminal block to frontend
+                            yield f"data: {json.dumps({'type': 'terminal_block', 'cmd': result['cmd'], 'output': result['output'], 'exit_code': result['exit_code']})}\n\n"
+
+                            # Append tool result for next LLM call
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "content": result["output"],
+                            })
+
+                        elif tool_name == "web_search":
+                            query = args.get("query", "")
+                            logger.info(f"[web_search] Query: {query!r}")
+                            loop = asyncio.get_running_loop()
+                            result = await loop.run_in_executor(None, web_search, query)
+
+                            engine = result.get("engine", "google")
+                            yield f"data: {json.dumps({'type': 'web_fetch', 'url': f'Search: {query}', 'title': f'{engine.title()} search: {query}', 'error': result['error']})}\n\n"
+
+                            tool_content = (
+                                result["content"]
+                                if not result["error"]
+                                else f"Search failed: {result['error']}"
+                            )
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "content": tool_content,
+                            })
+
+                        elif tool_name == "fetch_webpage":
+                            url = args.get("url", "")
+                            logger.info(f"[web_fetch] Fetching: {url}")
+                            loop = asyncio.get_running_loop()
+                            result = await loop.run_in_executor(
+                                None, fetch_url, url
+                            )
+
+                            # Send web fetch block to frontend
+                            yield f"data: {json.dumps({'type': 'web_fetch', 'url': result['url'], 'title': result['title'], 'error': result['error']})}\n\n"
+
+                            tool_content = (
+                                f"Title: {result['title']}\nURL: {result['url']}\n\n{result['content']}"
+                                if not result["error"]
+                                else f"Error fetching {url}: {result['error']}"
+                            )
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "content": tool_content,
+                            })
+
+                    # Loop back for the AI to process tool results
+                    continue
+
+                # finish_reason == "stop" (or no tool calls)
+                break
 
         except Exception as e:
             logger.error(f"Streaming error: {e}")
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
             return
 
-        # Store assistant reply in memory
         self.memory.add_assistant_message(full_response)
-
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
-        # Auto-extraction runs in background — does not block the SSE response
+        # Auto-extraction runs in background
         asyncio.create_task(self._run_extraction(user_message, full_response))
 
     async def _run_extraction(self, user_message: str, full_response: str) -> None:

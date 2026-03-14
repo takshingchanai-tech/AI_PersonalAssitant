@@ -58,6 +58,18 @@ export function useChat() {
             const event = JSON.parse(line.slice(6))
             if (event.type === 'chunk') {
               store.appendStreamChunk(event.text)
+            } else if (event.type === 'terminal_block') {
+              store.addTerminalBlock({
+                cmd: event.cmd,
+                output: event.output,
+                exit_code: event.exit_code,
+              })
+            } else if (event.type === 'web_fetch') {
+              store.addWebFetchBlock({
+                url: event.url,
+                title: event.title,
+                error: event.error,
+              })
             } else if (event.type === 'done') {
               store.finalizeStream()
               // speak if voice enabled
@@ -125,6 +137,7 @@ export function useChat() {
     messages: store.messages,
     isStreaming: store.isStreaming,
     streamingContent: store.streamingContent,
+    streamingActionBlocks: store.streamingActionBlocks,
     sendMessage,
     stopStream,
     endSession,

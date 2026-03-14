@@ -1,16 +1,19 @@
 # Combined AI Agent
 
-A unified web application merging **AI_Agent1** (conversational AI with 3-tier memory) and **AIManageNew** (productivity manager) into one coherent product.
+A unified AI productivity app with a **React Native (Expo) mobile frontend** and a Python FastAPI backend.
 
 ## Stack
 
-- **Frontend**: React 18 + TypeScript + Vite + Zustand
+- **Mobile**: React Native 0.81.5 (Expo SDK 54) + TypeScript + Zustand + React Navigation v6
+- **Web frontend** (legacy): React 18 + TypeScript + Vite + Zustand
 - **Backend**: Python FastAPI + SQLite (FTS5) + ChromaDB
 - **AI**: Alibaba Qwen via DashScope — `qwen-max` (chat streaming, summarisation) + `qwen-turbo` (memory sub-agent, auto-extraction, fact extraction) + `text-embedding-v3` (RAG embeddings)
 
 ## Features
 
 - **Chat** — SSE streaming, voice input (Web Speech API), voice output toggle, end-of-session summarisation
+- **Terminal tool** — agent can run shell commands on the host Mac and stream output blocks back to the UI
+- **Web search + fetch** — agent searches Google (falls back to DuckDuckGo) and fetches full page content; results shown as collapsible blocks in chat
 - **Memory** — 3-tier: short-term (session window), strong (personal facts → JSON), RAG (user-saved notes → ChromaDB); orchestrated by an autonomous **memory sub-agent** (ReAct loop)
 - **Auto-extraction** — dates/events/notes/URLs extracted from chat and auto-saved to SQLite
 - **Notes** — full-text search (FTS5), create/edit/delete, pinning
@@ -21,21 +24,33 @@ A unified web application merging **AI_Agent1** (conversational AI with 3-tier m
 ## Quick start
 
 ```bash
-# 1. Add your DashScope key (at project root, same level as backend/ and frontend/)
+# 1. Add your DashScope key (at project root)
 echo "DASHSCOPE_API_KEY=sk-..." > .env
 
 # 2. Install Python dependencies
 pip3 install -r backend/requirements.txt
 
-# 3. Start backend (run from backend/ dir — absolute imports require it)
+# 3. Start backend (--host 0.0.0.0 required for physical device access)
 cd backend
-python3 -m uvicorn main:app --reload --port 8000
+python3 -m uvicorn main:app --reload --host 0.0.0.0 --port 8000
 
-# 4. Install & start frontend (separate terminal)
+# 4. Install & start mobile app (separate terminal)
+cd ../mobile
+npm install
+npx expo start
+# Scan QR code with Expo Go app on your phone
+# For physical device: set BACKEND_URL in mobile/src/config.ts to your Mac's LAN IP
+#   e.g. export const BACKEND_URL = 'http://192.168.x.x:8000'
+#   Run: ipconfig getifaddr en0   to find your IP
+
+# OR: use start.sh to do steps 3+4 automatically
+cd ..
+./start.sh
+
+# 5. (Optional) Legacy web frontend
 cd ../frontend
 npm install
-npm run dev
-# Open http://localhost:5173
+npm run dev   # http://localhost:5173
 ```
 
 ## Project structure
@@ -45,7 +60,7 @@ npm run dev
 ├── .env                      # DASHSCOPE_API_KEY (create manually)
 ├── backend/
 │   ├── main.py              # FastAPI — all 17 routes
-│   ├── agent.py             # qwen-max SSE streaming + qwen-turbo auto-extraction
+│   ├── agent.py             # qwen-max SSE streaming + tool-call loop (terminal, web) + qwen-turbo auto-extraction
 │   ├── conversation.py      # End-of-session pipeline (summarise, consolidate)
 │   ├── requirements.txt
 │   ├── memory/
@@ -54,19 +69,51 @@ npm run dev
 │   │   ├── short_term.py        # Session window (first 3 + last 10 messages)
 │   │   ├── strong_memory.py     # Personal facts → data/strong_memory.json
 │   │   └── rag_memory.py        # User-saved notes → ChromaDB
-│   ├── services/            # SQLite CRUD (notes, tasks, calendar, websites)
+│   ├── services/            # notes.py, tasks.py, calendar.py, websites.py (SQLite CRUD)
+│   │                        # terminal.py (shell exec), web_fetch.py (search + fetch)
 │   ├── database/            # db.py — schema init (WAL mode, FTS5)
 │   └── utils/               # context_builder.py
-├── frontend/
+├── mobile/                   # React Native (Expo) — PRIMARY client
+│   ├── App.tsx               # NavigationContainer + bottom tab navigator (5 tabs)
+│   ├── app.json              # Expo config, mic/speech permissions
 │   └── src/
-│       ├── App.tsx           # 5-view root (Chat, Notes, Tasks, Calendar, Websites)
-│       ├── components/       # View components (Chat has voice input/output)
-│       ├── hooks/            # useChat, useNotes, useTasks, useCalendar, useWebsites
-│       ├── store/            # Zustand stores (one per domain)
-│       ├── api/              # Typed fetch client
-│       └── types/            # TypeScript interfaces
+│       ├── config.ts         # BACKEND_URL — change to LAN IP for physical device
+│       ├── theme.ts          # Dark palette + spacing constants
+│       ├── types/            # TypeScript interfaces (same as web)
+│       ├── api/              # Typed fetch client using BACKEND_URL
+│       ├── store/            # Zustand stores (chat, notes, tasks, calendar, websites)
+│       ├── hooks/            # useChat (react-native-sse + expo-speech), useNotes, etc.
+│       └── screens/          # ChatScreen, NotesScreen, TasksScreen, CalendarScreen, WebsitesScreen
+├── frontend/                 # Legacy React/Vite web app (unchanged)
+│   └── src/
+│       ├── App.tsx
+│       ├── components/
+│       ├── hooks/
+│       ├── store/
+│       ├── api/
+│       └── types/
 └── data/                     # Auto-created: db, conversations, notes, chroma
 ```
+
+## Agent tools
+
+`agent.py` runs a **tool-calling loop** (up to 10 rounds per turn). On the first round it keyword-matches the user message to bias tool selection; subsequent rounds use `tool_choice="auto"`.
+
+| Tool | Description |
+|------|-------------|
+| `run_terminal_command` | Execute any shell command on the host Mac; output streamed as `terminal_block` SSE events |
+| `web_search` | Google search (DuckDuckGo fallback) → numbered result list |
+| `fetch_webpage` | Fetch and clean full text from a URL → readable content |
+
+SSE event types emitted by the backend:
+
+| Event type | Payload |
+|------------|---------|
+| `chunk` | `{ text }` — streamed assistant text |
+| `terminal_block` | `{ cmd, output, exit_code }` |
+| `web_fetch` | `{ url, title, error }` |
+| `done` | end of turn |
+| `error` | `{ message }` |
 
 ## Memory sub-agent
 

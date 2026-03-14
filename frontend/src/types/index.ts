@@ -1,8 +1,25 @@
+export interface TerminalBlock {
+  cmd: string
+  output: string
+  exit_code: number
+}
+
+export interface WebFetchBlock {
+  url: string
+  title: string
+  error: string | null
+}
+
+export type ActionBlock =
+  | { kind: 'terminal'; data: TerminalBlock }
+  | { kind: 'web_fetch'; data: WebFetchBlock }
+
 export interface Message {
   id: string
   role: 'user' | 'assistant'
   content: string
   timestamp: number
+  action_blocks?: ActionBlock[]
 }
 
 export interface AutoSaved {
